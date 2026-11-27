@@ -1,14 +1,15 @@
 # Bitbucket → Monday
 
-Lambda em TypeScript, exposta por uma Function URL pública. Recebe webhooks do Bitbucket Cloud e publica atualizações nas tasks do Monday. Sem API Gateway, Terraform, CloudFormation ou Serverless Framework.
+Lambda em TypeScript, exposta por uma Function URL pública. Recebe webhooks do Bitbucket Cloud e publica atualizações nas tasks do Monday. A infraestrutura é gerenciada pelo CloudFormation, sem API Gateway, Terraform ou Serverless Framework.
 
 ## Configuração
 
-Requer Node.js 22+, npm, `zip` e AWS CLI v2 atualizado e autenticado. O deploy precisa de permissões para atualizar o código e a configuração da Lambda e consultar seu estado e sua Function URL.
+Requer Node.js 22+, npm e AWS CLI v2 atualizado e autenticado. O deploy precisa de permissões para gerenciar stacks CloudFormation e seus recursos: Lambda, IAM e CloudWatch Logs, incluindo `iam:PassRole`.
 
 Preencha o `.env` local, já criado e ignorado pelo Git:
 
 ```dotenv
+AWS_PROFILE=seu-perfil
 AWS_REGION=sa-east-1
 LAMBDA_FUNCTION_NAME=bitbucket-monday-webhook
 BITBUCKET_TOKEN=
@@ -17,7 +18,8 @@ BITBUCKET_WEBHOOK_SECRET=
 BITBUCKET_EMAIL=
 ```
 
-- `AWS_REGION` e `LAMBDA_FUNCTION_NAME`: região e nome da Lambda existente, usados pelo deploy. `AWS_REGION` já é fornecido pelo runtime AWS e não é reenviado como variável da função.
+- `AWS_PROFILE`: perfil selecionado pelo AWS CLI a partir do `.env`, exportado pelo `source`. Para SSO, execute `aws sso login --profile seu-perfil` antes do deploy. Não é enviado à Lambda.
+- `AWS_REGION` e `LAMBDA_FUNCTION_NAME`: região e nome da Lambda. A stack usa o mesmo nome da função. `AWS_REGION` já é fornecido pelo runtime AWS e não é reenviado como variável da função.
 - `BITBUCKET_TOKEN`: **opcional**. Sem ele, branches, pushes e PRs usam os dados do webhook, priorizando o identificador no nome da branch. Com token, podemos completar commits truncados quando a branch não tem identificador, buscar commits de PRs sem referência à task e consultar pipelines. Precisa de leitura de repositório, PRs e pipelines. Para API token pessoal, preencha também `BITBUCKET_EMAIL`; nesse caso usamos Basic com email/token.
 - `MONDAY_TOKEN`: token com acesso de leitura/escrita às atualizações dos itens envolvidos.
 - `BITBUCKET_WEBHOOK_SECRET`: secret compartilhado com o webhook do Bitbucket, diferente dos tokens de API. Pode gerar com `openssl rand -hex 32` e copiar o resultado para os dois lugares.
@@ -44,11 +46,13 @@ npm run build
 npm run deploy
 ```
 
-Crie a Lambda uma vez no console AWS com runtime Node.js 22, handler `index.handler`, timeout de 60 segundos e uma role de execução com permissão de logs. Configure a Function URL pública (`AuthType=NONE`) com as permissões `lambda:InvokeFunctionUrl` e `lambda:InvokeFunction`, restritas à invocação pela URL. Use o nome e a região definidos no `.env`.
+O template `cloudformation.yaml` define a Lambda Node.js 22 (handler `index.handler`, timeout de 60 segundos), a role com permissão apenas para seus logs, o grupo de logs com retenção de 30 dias, a Function URL pública e as duas permissões de invocação necessárias. CloudFormation resolve as dependências e cria ou atualiza a stack com o mesmo comando de deploy.
 
-`npm run deploy` executa apenas `scripts/deploy.sh`: carrega o `.env` com `source`, compila, zipa `dist/index.cjs`, sobe o código e atualiza as variáveis de ambiente com AWS CLI. O JSON de configuração é incorporado ao bundle. O `.env` deve usar sintaxe válida de Bash; use aspas simples para preservar caracteres especiais nos valores. O trecho Node embutido apenas serializa as variáveis já exportadas para JSON. Erros da AWS CLI são exibidos diretamente e interrompem o script.
+`npm run deploy` executa `scripts/deploy.sh`: carrega o `.env` com `source`, compila e incorpora o bundle em `dist/cloudformation.yaml`, depois executa `aws cloudformation deploy`. O código é incluído na propriedade `Code.ZipFile`; o CloudFormation cria o ZIP, dispensando um bucket S3 para esse bundle pequeno. O template gerado precisa ficar abaixo do limite de 51.200 bytes para envio direto. Os arquivos gerados ficam em `dist/`, ignorado pelo Git. O JSON de regras da integração é incorporado ao bundle.
 
-Os tokens são enviados como variáveis de ambiente da Lambda por um arquivo temporário com permissão `0600`, removido ao fim. Não entram no ZIP ou nos argumentos dos processos. A configuração de variáveis da Lambda é substituída por `BITBUCKET_TOKEN`, `MONDAY_TOKEN`, `BITBUCKET_WEBHOOK_SECRET` e `BITBUCKET_EMAIL`.
+O `.env` deve usar sintaxe válida de Bash; use aspas simples para preservar caracteres especiais nos valores. O trecho Node embutido prepara o template e os parâmetros JSON. Os tokens são enviados por um arquivo temporário com permissão `0600`, removido ao fim, e os parâmetros sensíveis possuem `NoEcho`. Os valores não entram no template gerado, no bundle ou nos argumentos dos processos. A Lambda recebe `BITBUCKET_TOKEN`, `MONDAY_TOKEN`, `BITBUCKET_WEBHOOK_SECRET` e `BITBUCKET_EMAIL`. Erros da AWS CLI são exibidos diretamente e interrompem o script.
+
+Se já existir uma Lambda com o mesmo nome criada fora da stack, será necessário importá-la para o CloudFormation ou escolher outro `LAMBDA_FUNCTION_NAME`; o deploy não apaga recursos preexistentes.
 
 O deploy imprime a URL. Em cada repositório Bitbucket desejado, configure um webhook com essa URL e o mesmo `BITBUCKET_WEBHOOK_SECRET`. Aceitamos qualquer repositório conectado ao webhook, inclusive de outros workspaces; o token deve ter acesso aos repositórios envolvidos. O repositório é obtido do payload ou consultado pelo UUID nos eventos de pipeline, sem configuração fixa de workspace/repositório. Selecione:
 
@@ -87,3 +91,4 @@ Depois de modificar `workspace.config.json` ou `.env`, execute o deploy novament
 - [Updates no Monday](https://developer.monday.com/api-reference/reference/updates)
 - [IDs de itens no Monday](https://developer.monday.com/api-reference/reference/item-id)
 - [Permissões da Function URL](https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html)
+- [Código inline de Lambda no CloudFormation](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-lambda-function-code.html)

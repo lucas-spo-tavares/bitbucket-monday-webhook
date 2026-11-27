@@ -7,42 +7,37 @@ source .env
 set +a
 
 npm run build
-zip -q -j dist/lambda.zip dist/index.cjs
 
-environment_file=$(mktemp)
-trap 'rm -f "$environment_file"' EXIT
-node --input-type=module > "$environment_file" <<'NODE'
-const names = ['BITBUCKET_TOKEN', 'MONDAY_TOKEN', 'BITBUCKET_WEBHOOK_SECRET', 'BITBUCKET_EMAIL'];
-console.log(JSON.stringify({ Variables: Object.fromEntries(names.map(name => [name, process.env[name] ?? ''])) }));
+parameters_file=$(mktemp)
+trap 'rm -f "$parameters_file"' EXIT
+node --input-type=module > "$parameters_file" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+import { parse, stringify } from 'yaml';
+const template = parse(readFileSync('cloudformation.yaml', 'utf8'));
+template.Resources.WebhookFunction.Properties.Code.ZipFile = readFileSync('dist/index.cjs', 'utf8');
+writeFileSync('dist/cloudformation.yaml', stringify(template));
+const parameters = {
+  FunctionName: process.env.LAMBDA_FUNCTION_NAME,
+  MondayToken: process.env.MONDAY_TOKEN ?? '',
+  BitbucketWebhookSecret: process.env.BITBUCKET_WEBHOOK_SECRET ?? '',
+  BitbucketToken: process.env.BITBUCKET_TOKEN ?? '',
+  BitbucketEmail: process.env.BITBUCKET_EMAIL ?? '',
+};
+console.log(JSON.stringify(Object.entries(parameters).map(([ParameterKey, ParameterValue]) => ({ ParameterKey, ParameterValue }))));
 NODE
 
-aws lambda update-function-code \
+aws cloudformation deploy \
   --region "$AWS_REGION" \
-  --function-name "$LAMBDA_FUNCTION_NAME" \
-  --zip-file fileb://dist/lambda.zip \
-  --query FunctionArn \
-  --output text \
+  --stack-name "$LAMBDA_FUNCTION_NAME" \
+  --template-file dist/cloudformation.yaml \
+  --parameter-overrides "file://$parameters_file" \
+  --capabilities CAPABILITY_IAM \
+  --no-fail-on-empty-changeset \
   --no-cli-pager
 
-aws lambda wait function-updated-v2 \
+aws cloudformation describe-stacks \
   --region "$AWS_REGION" \
-  --function-name "$LAMBDA_FUNCTION_NAME"
-
-aws lambda update-function-configuration \
-  --region "$AWS_REGION" \
-  --function-name "$LAMBDA_FUNCTION_NAME" \
-  --environment "file://$environment_file" \
-  --query FunctionName \
-  --output text \
-  --no-cli-pager
-
-aws lambda wait function-updated-v2 \
-  --region "$AWS_REGION" \
-  --function-name "$LAMBDA_FUNCTION_NAME"
-
-aws lambda get-function-url-config \
-  --region "$AWS_REGION" \
-  --function-name "$LAMBDA_FUNCTION_NAME" \
-  --query FunctionUrl \
+  --stack-name "$LAMBDA_FUNCTION_NAME" \
+  --query 'Stacks[0].Outputs[?OutputKey==`WebhookUrl`].OutputValue | [0]' \
   --output text \
   --no-cli-pager

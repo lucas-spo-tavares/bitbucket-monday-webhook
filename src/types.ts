@@ -1,0 +1,66 @@
+export interface Commit {
+  hash?: string;
+  message?: string;
+  links?: { html?: { href: string } };
+}
+
+export interface PullRequest {
+  id: number;
+  title?: string;
+  description?: string;
+  source?: { branch?: { name: string } };
+  destination?: { branch?: { name: string } };
+  links?: { html?: { href: string } };
+}
+
+export interface Repository {
+  uuid?: string;
+  full_name?: string;
+  links?: { html?: { href: string } };
+}
+
+export interface PushChange {
+  created?: boolean;
+  closed?: boolean;
+  truncated?: boolean;
+  old?: { target?: Commit };
+  new?: {
+    type?: string;
+    name: string;
+    target?: Commit;
+    links?: { html?: { href: string } };
+  };
+  commits?: Commit[];
+}
+
+export interface Pipeline {
+  uuid: string;
+  build_number: number;
+  target?: {
+    ref_name?: string;
+    selector?: { pattern?: string; name?: string };
+    commit?: Commit;
+  };
+  state?: { name?: string; result?: { name?: string } };
+  links?: { html?: { href: string } };
+}
+
+export interface Span {
+  name?: string;
+  attributes?: Array<{
+    key: string;
+    value: { stringValue?: string; intValue?: string | number };
+  }>;
+}
+
+export interface Payload {
+  repository?: Repository;
+  push?: { changes?: PushChange[] };
+  pullrequest?: PullRequest;
+  resourceSpans?: Array<{ scopeSpans?: Array<{ spans?: Span[] }> }>;
+}
+
+export interface Update {
+  tasks: string[];
+  body: string;
+}

@@ -1,0 +1,8 @@
+{
+  "taskPrefixes": ["SMART"],
+  "environments": {
+    "development": "development",
+    "release": "release",
+    "master": "production"
+  }
+}

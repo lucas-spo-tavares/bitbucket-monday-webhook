@@ -70,6 +70,16 @@ O webhook de pipeline tem formato OpenTelemetry. **Sem `BITBUCKET_TOKEN`, evento
 
 Para encontrar tasks na execução, consultamos seu commit alvo, os PRs associados e os commits desses PRs. Não mantemos um histórico de deploys: tasks presentes apenas em commits anteriores e sem associação ao commit alvo não serão identificadas automaticamente.
 
+## Remover a infraestrutura
+
+```sh
+npm run undeploy
+```
+
+O comando carrega o `.env` e exclui a stack definida por `LAMBDA_FUNCTION_NAME` na região `AWS_REGION`, usando o mesmo perfil AWS do deploy. Aguarda a conclusão da exclusão e interrompe com erro se a AWS CLI falhar.
+
+A exclusão remove todos os recursos do template: Lambda, Function URL, permissões de invocação, role IAM e grupo de logs do CloudWatch, incluindo seus logs. O webhook configurado no Bitbucket deve ser removido manualmente.
+
 ## Segurança e limites
 
 Validamos HMAC-SHA256 do body original com `X-Hub-Signature`, usando comparação em tempo constante, antes de interpretar o JSON ou acessar APIs. Suporta o body em Base64 da Function URL. Assinatura ausente/inválida retorna `401`, JSON inválido retorna `400`, métodos diferentes de POST retornam `405` e eventos desconhecidos retornam `200` sem processamento.

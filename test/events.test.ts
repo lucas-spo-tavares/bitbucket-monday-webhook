@@ -209,7 +209,7 @@ test('push associa cada commit às suas próprias tasks e escapa HTML', async ()
   assert.deepEqual(updates[0]?.tasks, ['SMART-49']);
   assert.deepEqual(updates[1]?.tasks, ['SMART-50']);
   assert.doesNotMatch(updates[0]!.body, /<script>/);
-  assert.match(updates[0]!.body, /&lt;script&gt;/);
+  assert.match(updates[0]!.body, /&lt;script>/);
 });
 
 test('PR aberto, rejeitado e mergeado usam a task da branch sem consultar commits', async () => {
@@ -223,7 +223,7 @@ test('PR aberto, rejeitado e mergeado usam a task da branch sem consultar commit
     assert.ok(updates[0]!.body.includes(label!));
     assert.match(updates[0]!.body, /master/);
     assert.match(updates[0]!.body, /pull-requests\/12/);
-    assert.match(updates[0]!.body, /&lt;admin&gt;/);
+    assert.match(updates[0]!.body, /&lt;admin>/);
   }
 });
 
@@ -241,12 +241,12 @@ test('pipeline concluída mapeia development, release e master, ignorando caixa'
   }
 });
 
-test('falha na pipeline publica somente seu link, mesmo quando span diz COMPLETE', async () => {
+test('falha na pipeline publica mensagem e link, mesmo quando span diz COMPLETE', async () => {
   pipelineValue.state!.result!.name = 'FAILED';
   const updates = await updatesFor('pipeline:span_created', pipelinePayload);
   assert.equal(
     updates[0]?.body,
-    '<a href="https://bitbucket.org/auren1/wap_smart/pipelines/results/42">https://bitbucket.org/auren1/wap_smart/pipelines/results/42</a>',
+    '<p>Pipeline finalizada sem sucesso.</p><p><a href="https://bitbucket.org/auren1/wap_smart/pipelines/results/42">Pipeline #42</a></p>',
   );
 });
 

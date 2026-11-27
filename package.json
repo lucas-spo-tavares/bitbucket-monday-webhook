@@ -23,5 +23,8 @@
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
     "yaml": "2.9.1"
+  },
+  "dependencies": {
+    "@kitajs/html": "^4.2.13"
   }
 }

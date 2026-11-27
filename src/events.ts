@@ -1,6 +1,7 @@
 import * as bitbucket from './bitbucket';
 import { environmentFor } from './config';
-import { html, link, taskIds } from './tasks';
+import { renderMessage } from './messages';
+import { taskIds } from './tasks';
 import type { Payload, PullRequest, Repository, Span, Update } from './types';
 
 export const supportedEvents = new Set([
@@ -63,7 +64,14 @@ export async function updatesFor(
         if (tasks.length) {
           updates.push({
             tasks,
-            body: `<p>Branch criada: ${link(branchUrl, branch.name)}</p>`,
+            body: renderMessage({
+              type: 'push',
+              props: {
+                kind: 'branch-created',
+                branch: branch.name,
+                url: branchUrl,
+              },
+            }),
           });
         }
         continue;
@@ -74,7 +82,14 @@ export async function updatesFor(
       if (!commits.length && branchTasks.length) {
         updates.push({
           tasks: branchTasks,
-          body: `<p>Push na branch: ${link(branchUrl, branch.name)}</p>`,
+          body: renderMessage({
+            type: 'push',
+            props: {
+              kind: 'push',
+              branch: branch.name,
+              url: branchUrl,
+            },
+          }),
         });
       }
       for (const commit of commits) {
@@ -87,7 +102,16 @@ export async function updatesFor(
           `${base}/commits/${encodeURIComponent(commit.hash)}`;
         updates.push({
           tasks,
-          body: `<p>Commit em ${html(branch.name)}: ${link(url, commit.hash.slice(0, 12))}</p><p>${html(commit.message ?? '').replace(/\n/g, '<br>')}</p>`,
+          body: renderMessage({
+            type: 'push',
+            props: {
+              kind: 'commit',
+              branch: branch.name,
+              url,
+              hash: commit.hash,
+              message: commit.message ?? '',
+            },
+          }),
         });
       }
     }
@@ -110,18 +134,26 @@ export async function updatesFor(
     return [];
   }
   const url = pr.links?.html?.href ?? `${base}/pull-requests/${pr.id}`;
-  const source = html(pr.source?.branch?.name ?? '?');
-  const destination = html(pr.destination?.branch?.name ?? '?');
   const action =
     event === 'pullrequest:created'
-      ? 'PR aberto'
+      ? 'opened'
       : event === 'pullrequest:rejected'
-        ? 'PR fechado sem merge'
-        : 'PR mergeado';
+        ? 'rejected'
+        : 'merged';
   return [
     {
       tasks,
-      body: `<p>${action}: ${link(url, `#${pr.id} ${pr.title ?? ''}`)}</p><p>${source} → ${destination}</p>`,
+      body: renderMessage({
+        type: 'pr',
+        props: {
+          action,
+          url,
+          id: pr.id,
+          title: pr.title ?? '',
+          source: pr.source?.branch?.name ?? '?',
+          destination: pr.destination?.branch?.name ?? '?',
+        },
+      }),
     },
   ];
 }
@@ -190,7 +222,17 @@ async function pipelineUpdates(payload: Payload): Promise<Update[]> {
       throw new Error('Pipeline concluída sem resultado');
     }
     if (result !== 'SUCCESSFUL') {
-      updates.push({ tasks, body: link(url) });
+      updates.push({
+        tasks,
+        body: renderMessage({
+          type: 'pipeline',
+          props: {
+            url,
+            buildNumber: pipeline.build_number,
+            result,
+          },
+        }),
+      });
       continue;
     }
     // Um seletor customizado desconhecido não deve herdar o ambiente da branch.
@@ -203,13 +245,17 @@ async function pipelineUpdates(payload: Payload): Promise<Update[]> {
         ? [selector]
         : [target?.ref_name, attrs['pipeline.target.ref_name']],
     );
-    const label = environment === 'production' ? 'produção' : environment;
-    const message = label
-      ? `Pipeline finalizada com sucesso. Task entrou no ambiente ${html(label)}.`
-      : 'Pipeline finalizada com sucesso.';
     updates.push({
       tasks,
-      body: `<p>${message}</p><p>${link(url, `Pipeline #${pipeline.build_number}`)}</p>`,
+      body: renderMessage({
+        type: 'pipeline',
+        props: {
+          url,
+          buildNumber: pipeline.build_number,
+          result,
+          environment,
+        },
+      }),
     });
   }
   return updates;

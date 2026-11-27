@@ -3,6 +3,8 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "@kitajs/html",
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "esModuleInterop": true,

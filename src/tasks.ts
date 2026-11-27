@@ -24,21 +24,3 @@ export function taskIds(
     ),
   ];
 }
-
-export function html(text: string): string {
-  return text.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        char
-      ]!,
-  );
-}
-
-export function link(url: string, label = url): string {
-  const parsed = new URL(url);
-  if (parsed.protocol !== 'https:') {
-    throw new Error('Link deve usar HTTPS');
-  }
-  return `<a href="${html(parsed.href)}">${html(label)}</a>`;
-}

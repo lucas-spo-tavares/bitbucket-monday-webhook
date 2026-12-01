@@ -6,23 +6,16 @@ Lambda em TypeScript, exposta por uma Function URL pública. Recebe webhooks do 
 
 Requer Node.js 22+, npm e AWS CLI v2 atualizado e autenticado. O deploy precisa de permissões para gerenciar stacks CloudFormation e seus recursos: Lambda, IAM e CloudWatch Logs, incluindo `iam:PassRole`.
 
-Preencha o `.env` local, já criado e ignorado pelo Git:
+Preencha o `.env` local, ignorado pelo Git, apenas com a configuração do deploy:
 
 ```dotenv
 AWS_PROFILE=seu-perfil
 AWS_REGION=sa-east-1
 LAMBDA_FUNCTION_NAME=bitbucket-monday-webhook
-BITBUCKET_TOKEN=
-MONDAY_TOKEN=
-BITBUCKET_WEBHOOK_SECRET=
-BITBUCKET_EMAIL=
 ```
 
 - `AWS_PROFILE`: perfil selecionado pelo AWS CLI a partir do `.env`, exportado pelo `source`. Para SSO, execute `aws sso login --profile seu-perfil` antes do deploy. Não é enviado à Lambda.
 - `AWS_REGION` e `LAMBDA_FUNCTION_NAME`: região e nome da Lambda. A stack usa o mesmo nome da função. `AWS_REGION` já é fornecido pelo runtime AWS e não é reenviado como variável da função.
-- `BITBUCKET_TOKEN`: **opcional**. Sem ele, branches, pushes e PRs usam os dados do webhook, priorizando o identificador no nome da branch. Com token, podemos completar commits truncados quando a branch não tem identificador, buscar commits de PRs sem referência à task e consultar pipelines. Precisa de leitura de repositório, PRs e pipelines. Para API token pessoal, preencha também `BITBUCKET_EMAIL`; nesse caso usamos Basic com email/token.
-- `MONDAY_TOKEN`: token com acesso de leitura/escrita às atualizações dos itens envolvidos.
-- `BITBUCKET_WEBHOOK_SECRET`: secret compartilhado com o webhook do Bitbucket, diferente dos tokens de API. Pode gerar com `openssl rand -hex 32` e copiar o resultado para os dois lugares.
 - `.env.example` contém apenas o modelo e pode ser versionado.
 
 O `workspace.config.json` é local e ignorado pelo Git. Em um novo clone, copie o modelo e substitua os valores de exemplo pelos seus:
@@ -31,10 +24,44 @@ O `workspace.config.json` é local e ignorado pelo Git. Em um novo clone, copie 
 cp workspace.config.example.json workspace.config.json
 ```
 
-O `workspace.config.json` contém somente as regras da integração:
+O `workspace.config.json` contém os padrões globais e os repositórios autorizados:
 
 - `taskPrefixes`: inicialmente `["SMART"]`. Reconhece `smart-49-rbac`, `feature/SMART-49` e referências em mensagens, sem diferenciar caixa. Várias tasks no mesmo evento recebem a atualização.
 - `environments`: `development → development`, `release → release`, `master → production`. A comparação ignora caixa e exige correspondência exata. Para uma pipeline chamada `deploy-dev`, por exemplo, adicione `"deploy-dev": "development"`.
+
+- `bitbucketToken`: **opcional**. Complementa commits truncados, consulta commits de PRs e habilita pipelines. Precisa de leitura de repositórios, PRs e pipelines. Sem token, pushes e PRs usam apenas os dados do webhook.
+- `bitbucketEmail`: email Atlassian para autenticação Basic com API token pessoal. Para access token Bearer, deixe vazio.
+- `mondayToken`: token com acesso de leitura aos boards/itens/pessoas e escrita de atualizações.
+- `bitbucketUserUuid`: UUID da sua conta no Bitbucket, incluindo as chaves. Com ele configurado, commits de outros autores ou sem conta identificada são ignorados. Criação de branch, pushes sem commits e ações de PR exigem que `actor.uuid` seja seu. Nas pipelines, consideramos apenas mensagens de commits seus; branch do alvo só é considerada quando o commit alvo é seu, e textos de PRs exigem autoria sua e ao menos um commit seu. Quem dispara a pipeline não altera esse critério. Sem esse campo, não há filtro de autoria. Quando ambos os filtros estão configurados, a alteração precisa passar pelo filtro do Bitbucket e a task precisa estar atribuída a `mondayUserId`.
+- `mondayUserId`: ID do usuário que deve estar atribuído diretamente à task em alguma coluna de pessoas. Tasks atribuídas também a outros usuários continuam elegíveis; tasks sem atribuição, atribuídas apenas a outros usuários ou somente a equipes são ignoradas com sucesso. O filtro é global e se aplica a pushes, branches, PRs e pipelines. Se omitido, não há filtro por responsável. Consulte o ID com `query { me { id name } }` na API do Monday.
+- `repositories`: objeto indexado pelo nome do repositório (slug de `repository.full_name`, sem o workspace). Cada repositório precisa de um `secret` compartilhado com seu webhook, diferente dos tokens de API. Gere com `openssl rand -hex 32` e copie para a configuração local e para o webhook do repositório.
+- `taskPrefixes` e `environments` dentro de um repositório são opcionais. Cada campo omitido herda o padrão global; um campo definido substitui integralmente o respectivo padrão, inclusive quando vazio. Não há mescla entre mapas de ambientes.
+
+```json
+{
+  "bitbucketToken": "token-do-bitbucket",
+  "bitbucketEmail": "seu-email@exemplo.com",
+  "mondayToken": "token-do-monday",
+  "mondayUserId": "123456789",
+  "bitbucketUserUuid": "{seu-uuid-bitbucket}",
+  "taskPrefixes": ["SMART"],
+  "environments": {
+    "development": "development",
+    "release": "release",
+    "master": "production"
+  },
+  "repositories": {
+    "wap_smart": { "secret": "secret-do-wap-smart" },
+    "outro_repo": {
+      "secret": "secret-do-outro-repo",
+      "taskPrefixes": ["OUTRO"],
+      "environments": { "develop": "development", "main": "production" }
+    }
+  }
+}
+```
+
+`wap_smart` herda os padrões globais. `outro_repo` reconhece apenas tasks `OUTRO-*` e usa apenas `develop` e `main` como ambientes. Repositórios não cadastrados ou sem secret válido são rejeitados. A seleção usa apenas o nome do repositório e pressupõe nomes únicos no workspace.
 
 ## Executar verificações e fazer deploy
 
@@ -48,13 +75,13 @@ npm run deploy
 
 O template `cloudformation.yaml` define a Lambda Node.js 22 (handler `index.handler`, timeout de 60 segundos), a role com permissão apenas para seus logs, o grupo de logs com retenção de 30 dias, a Function URL pública e as duas permissões de invocação necessárias. CloudFormation resolve as dependências e cria ou atualiza a stack com o mesmo comando de deploy.
 
-`npm run deploy` executa `scripts/deploy.sh`: carrega o `.env` com `source`, compila e incorpora o bundle em `dist/cloudformation.yaml`, depois executa `aws cloudformation deploy`. O código é incluído na propriedade `Code.ZipFile`; o CloudFormation cria o ZIP, dispensando um bucket S3 para esse bundle pequeno. O template gerado precisa ficar abaixo do limite de 51.200 bytes para envio direto. Os arquivos gerados ficam em `dist/`, ignorado pelo Git. O JSON de regras da integração é incorporado ao bundle.
+`npm run deploy` executa `scripts/deploy.sh`: carrega o `.env` com `source`, compila e incorpora o bundle em `dist/cloudformation.yaml`, depois executa `aws cloudformation deploy`. O código é incluído na propriedade `Code.ZipFile`; o CloudFormation cria o ZIP, dispensando um bucket S3 para esse bundle pequeno. O template gerado precisa ficar abaixo do limite de 51.200 bytes para envio direto. Os arquivos gerados ficam em `dist/`, ignorado pelo Git. O JSON de configuração, incluindo tokens e secrets por repositório, é incorporado ao bundle e ao template gerado em `dist/`. Esses arquivos contêm secrets e devem permanecer fora do Git, assim como `workspace.config.json`.
 
-O `.env` deve usar sintaxe válida de Bash; use aspas simples para preservar caracteres especiais nos valores. O trecho Node embutido prepara o template e os parâmetros JSON. Os tokens são enviados por um arquivo temporário com permissão `0600`, removido ao fim, e os parâmetros sensíveis possuem `NoEcho`. Os valores não entram no template gerado, no bundle ou nos argumentos dos processos. A Lambda recebe `BITBUCKET_TOKEN`, `MONDAY_TOKEN`, `BITBUCKET_WEBHOOK_SECRET` e `BITBUCKET_EMAIL`. Erros da AWS CLI são exibidos diretamente e interrompem o script.
+O `.env` deve usar sintaxe válida de Bash. O trecho Node embutido prepara o template e o parâmetro `FunctionName` por um arquivo temporário, removido ao fim. As credenciais da integração vêm exclusivamente de `workspace.config.json`; a Lambda não precisa de variáveis de ambiente da integração. Tokens e secrets são incorporados ao bundle e ao template gerado, ambos ignorados pelo Git. Erros da AWS CLI são exibidos diretamente e interrompem o script.
 
 Se já existir uma Lambda com o mesmo nome criada fora da stack, será necessário importá-la para o CloudFormation ou escolher outro `LAMBDA_FUNCTION_NAME`; o deploy não apaga recursos preexistentes.
 
-O deploy imprime a URL. Em cada repositório Bitbucket desejado, configure um webhook com essa URL e o mesmo `BITBUCKET_WEBHOOK_SECRET`. Aceitamos qualquer repositório conectado ao webhook, inclusive de outros workspaces; o token deve ter acesso aos repositórios envolvidos. O repositório é obtido do payload ou consultado pelo UUID nos eventos de pipeline, sem configuração fixa de workspace/repositório. Selecione:
+O deploy imprime a URL. Em cada repositório cadastrado em `repositories`, configure um webhook com essa URL e o `secret` correspondente. O token deve ter acesso aos repositórios envolvidos. O repositório é obtido do payload ou consultado pelo UUID nos eventos de pipeline. Selecione:
 
 | Evento                          | Header `X-Event-Key`    | Atualização no Monday                                               |
 | ------------------------------- | ----------------------- | ------------------------------------------------------------------- |
@@ -66,7 +93,7 @@ O deploy imprime a URL. Em cada repositório Bitbucket desejado, configure um we
 
 Uma branch nova prioriza o identificador de seu nome e, se não houver, usa as mensagens dos commits recebidos. PRs priorizam a branch de origem, depois título/descrição; só consultam commits se não houver referência no payload e existir token. Pushes usam os commits recebidos; quando não há identificador na branch, os commits truncados podem ser completados pela API se existir token, respeitando o intervalo entre o alvo antigo e o novo. Sem token, usamos apenas os commits entregues. Exclusão de branches é ignorada.
 
-O webhook de pipeline tem formato OpenTelemetry. **Sem `BITBUCKET_TOKEN`, eventos de pipeline são ignorados**, com motivo registrado nos logs. Com token, processamos apenas `bbc.pipeline_run`, ignorando spans de steps, containers e logs. Consultamos a execução pela API para obter seu resultado real: `COMPLETE` no trace não significa que o deploy teve sucesso. Reconhecemos o ambiente pelo seletor da pipeline e, quando ele está vazio, pela branch/tag. Um seletor desconhecido não herda o ambiente da branch. Sem ambiente reconhecido, informamos apenas o sucesso e o link. O mapeamento pressupõe que as pipelines configuradas como ambientes realmente fazem o deploy.
+O webhook de pipeline tem formato OpenTelemetry. **Sem `bitbucketToken`, eventos de pipeline são ignorados**, com motivo registrado nos logs. Com token, processamos apenas `bbc.pipeline_run`, ignorando spans de steps, containers e logs. Consultamos a execução pela API para obter seu resultado real: `COMPLETE` no trace não significa que o deploy teve sucesso. Reconhecemos o ambiente pelo seletor da pipeline e, quando ele está vazio, pela branch/tag. Um seletor desconhecido não herda o ambiente da branch. Sem ambiente reconhecido, informamos apenas o sucesso e o link. O mapeamento pressupõe que as pipelines configuradas como ambientes realmente fazem o deploy.
 
 Para encontrar tasks na execução, consultamos seu commit alvo, os PRs associados e os commits desses PRs. Não mantemos um histórico de deploys: tasks presentes apenas em commits anteriores e sem associação ao commit alvo não serão identificadas automaticamente.
 
@@ -82,9 +109,9 @@ A exclusão remove todos os recursos do template: Lambda, Function URL, permiss�
 
 ## Segurança e limites
 
-Validamos HMAC-SHA256 do body original com `X-Hub-Signature`, usando comparação em tempo constante, antes de interpretar o JSON ou acessar APIs. Suporta o body em Base64 da Function URL. Assinatura ausente/inválida retorna `401`, JSON inválido retorna `400`, métodos diferentes de POST retornam `405` e eventos desconhecidos retornam `200` sem processamento.
+Interpretamos o JSON para identificar o repositório e validamos HMAC-SHA256 do body original com `X-Hub-Signature` e o secret daquele repositório, usando comparação em tempo constante, antes de acessar APIs ou publicar atualizações. Em pipelines sem o nome do repositório, primeiro exigimos uma assinatura válida com algum dos secrets cadastrados; depois de resolver o UUID pela API, confirmamos que a assinatura corresponde ao secret do repositório resolvido antes de consultar a execução. Suporta o body em Base64 da Function URL. Assinatura ausente/inválida ou repositório não cadastrado retorna `401`, JSON inválido retorna `400`, métodos diferentes de POST retornam `405` e eventos desconhecidos autenticados retornam `200` sem processamento.
 
-A localização de tasks descobre todos os boards acessíveis pelo token, incluindo clássicos e multinível, ativos e arquivados, e ignora boards excluídos. Usa o prefixo configurado nas colunas nativas de ID para selecionar os boards relevantes antes de consultar seus itens, com paginação independente por board. Compara o texto exato do identificador, ignorando caixa. No board verificado, a API retorna a chave personalizada `SMART-49` no campo `text`, permitindo localizar o ID interno do item automaticamente. Não é necessário configurar IDs de boards, nem manter mapa manual ou calcular IDs pelo sufixo. Tasks ausentes, identificadores presentes em itens diferentes ou falhas ao consultar os boards retornam erro antes de qualquer publicação.
+A localização de tasks descobre todos os boards acessíveis pelo token, incluindo clássicos e multinível, ativos e arquivados, e ignora boards excluídos. Usa o prefixo configurado nas colunas nativas de ID para selecionar os boards relevantes antes de consultar seus itens, com paginação independente por board. Compara o texto exato do identificador, ignorando caixa. No board verificado, a API retorna a chave personalizada `SMART-49` no campo `text`, permitindo localizar o ID interno do item automaticamente. Não é necessário configurar IDs de boards, nem manter mapa manual ou calcular IDs pelo sufixo. Tasks ausentes, identificadores presentes em itens diferentes ou falhas ao consultar os boards retornam erro antes de qualquer publicação. Depois de localizar os itens, aplicamos `mondayUserId` às atribuições das colunas de pessoas; somente os itens autorizados recebem comentários. Se nenhum item for autorizado, retornamos `200` sem publicar. O critério do Monday é a alocação atual da task; quando `bitbucketUserUuid` está configurado, ele também precisa autorizar a alteração antes dessa etapa.
 
 Erros das APIs retornam `500`, com detalhes sanitizados nos logs do CloudWatch. O processamento é síncrono: eventos grandes ou APIs lentas podem exceder o tempo de espera do Bitbucket. Há limites de paginação e timeout por chamada para evitar percorrer históricos indefinidamente.
 

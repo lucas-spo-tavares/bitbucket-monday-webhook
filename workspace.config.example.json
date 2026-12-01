@@ -4,5 +4,23 @@
     "development": "development",
     "release": "release",
     "master": "production"
-  }
+  },
+  "repositories": {
+    "wap_smart": {
+      "secret": "secret-do-wap-smart"
+    },
+    "outro_repo": {
+      "secret": "secret-do-outro-repo",
+      "taskPrefixes": ["OUTRO"],
+      "environments": {
+        "develop": "development",
+        "main": "production"
+      }
+    }
+  },
+  "bitbucketToken": "",
+  "bitbucketEmail": "",
+  "mondayToken": "token-do-monday",
+  "mondayUserId": "123456789",
+  "bitbucketUserUuid": "{seu-uuid-bitbucket}"
 }

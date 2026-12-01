@@ -1,3 +1,4 @@
+import { config } from '../src/config';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { updatesFor } from '../src/events';
@@ -11,10 +12,11 @@ const pr: PullRequest = {
   destination: { branch: { name: 'master' } },
 };
 let pipelineValue: Pipeline;
-process.env.BITBUCKET_TOKEN = 'fake-bitbucket-token';
-delete process.env.BITBUCKET_EMAIL;
+config.bitbucketToken = 'fake-bitbucket-token';
+delete config.bitbucketEmail;
 
 beforeEach(() => {
+  delete config.bitbucketUserUuid;
   pipelineValue = {
     uuid: '{pipe}',
     build_number: 42,
@@ -44,10 +46,10 @@ beforeEach(() => {
 afterEach(() => mock.restoreAll());
 
 test('sem token processa push truncado e PRs com os dados do webhook, sem consultar Bitbucket', async (t) => {
-  const previous = process.env.BITBUCKET_TOKEN;
-  delete process.env.BITBUCKET_TOKEN;
+  const previous = config.bitbucketToken;
+  delete config.bitbucketToken;
   t.after(() => {
-    process.env.BITBUCKET_TOKEN = previous;
+    config.bitbucketToken = previous;
   });
   const fetchMock = mock.method(globalThis, 'fetch', async () => {
     throw new Error('Não deveria consultar Bitbucket');
@@ -118,10 +120,10 @@ test('PR sem referência busca commits apenas com token; pipeline sem token é i
     pullrequest: withoutReference,
   });
   assert.deepEqual(updates[0]?.tasks, ['SMART-50']);
-  const previous = process.env.BITBUCKET_TOKEN;
-  process.env.BITBUCKET_TOKEN = '   ';
+  const previous = config.bitbucketToken;
+  config.bitbucketToken = '   ';
   t.after(() => {
-    process.env.BITBUCKET_TOKEN = previous;
+    config.bitbucketToken = previous;
   });
   const fetchMock = mock.method(globalThis, 'fetch', async () => {
     throw new Error('Não deveria consultar Bitbucket');
@@ -340,4 +342,237 @@ test('pipeline sem repository no payload resolve UUID de qualquer workspace', as
     /outro-workspace\/outro-repo\/pipelines\/results\/42/,
   );
   assert.equal(urls.length, 4);
+});
+
+test('overrides de prefixos valem para branches, commits, PRs e pipelines', async () => {
+  const cfg = { taskPrefixes: ['OUTRO'], environments: { main: 'production' } };
+  const branch = await updatesFor(
+    'repo:push',
+    {
+      repository,
+      push: {
+        changes: [
+          { created: true, new: { type: 'branch', name: 'OUTRO-7-SMART-49' } },
+        ],
+      },
+    },
+    cfg,
+  );
+  assert.deepEqual(branch[0]?.tasks, ['OUTRO-7']);
+  const commit = await updatesFor(
+    'repo:push',
+    {
+      repository,
+      push: {
+        changes: [
+          {
+            new: { name: 'main' },
+            commits: [{ hash: 'abc', message: 'OUTRO-8 SMART-49' }],
+          },
+        ],
+      },
+    },
+    cfg,
+  );
+  assert.deepEqual(commit[0]?.tasks, ['OUTRO-8']);
+  const pullRequest = await updatesFor(
+    'pullrequest:created',
+    {
+      repository,
+      pullrequest: { ...pr, source: { branch: { name: 'OUTRO-9-SMART-49' } } },
+    },
+    cfg,
+  );
+  assert.deepEqual(pullRequest[0]?.tasks, ['OUTRO-9']);
+  pipelineValue.target = {
+    ref_name: 'main',
+    commit: { message: 'OUTRO-10 SMART-49' },
+  };
+  const pipeline = await updatesFor(
+    'pipeline:span_created',
+    pipelinePayload,
+    cfg,
+  );
+  assert.deepEqual(pipeline[0]?.tasks, ['OUTRO-10']);
+  assert.match(pipeline[0]!.body, /ambiente produção/);
+  pipelineValue.target.ref_name = 'master';
+  const master = await updatesFor(
+    'pipeline:span_created',
+    pipelinePayload,
+    cfg,
+  );
+  assert.doesNotMatch(master[0]!.body, /entrou no ambiente/);
+});
+
+const ownUuid = '{c598eb1d-fd68-4c6a-8434-117f1732a72e}';
+const ownAuthor = { user: { uuid: ownUuid } };
+const otherAuthor = { user: { uuid: '{other-user}' } };
+
+test('push misto usa autoria de cada commit, independentemente de quem fez o push', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  for (const actor of [
+    { uuid: ownUuid },
+    { uuid: '{other-user}' },
+    undefined,
+  ]) {
+    const updates = await updatesFor('repo:push', {
+      repository,
+      actor,
+      push: {
+        changes: [
+          {
+            new: { name: 'development' },
+            commits: [
+              { hash: 'mine', message: 'SMART-1', author: ownAuthor },
+              { hash: 'other', message: 'SMART-2', author: otherAuthor },
+              { hash: 'unknown', message: 'SMART-3' },
+            ],
+          },
+        ],
+      },
+    });
+    assert.deepEqual(
+      updates.map((update) => update.tasks),
+      [['SMART-1']],
+    );
+    assert.doesNotMatch(updates[0]!.body, /SMART-2|SMART-3/);
+  }
+  const onlyOthers = await updatesFor('repo:push', {
+    repository,
+    actor: { uuid: ownUuid },
+    push: {
+      changes: [
+        {
+          new: { name: 'SMART-49' },
+          commits: [{ hash: 'other', message: 'SMART-2', author: otherAuthor }],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(onlyOthers, []);
+});
+
+test('criação de branch, push sem commits e ações de PR exigem o actor configurado', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  for (const actor of [
+    { uuid: ownUuid },
+    { uuid: '{other-user}' },
+    undefined,
+  ]) {
+    for (const created of [true, false]) {
+      const updates = await updatesFor('repo:push', {
+        repository,
+        actor,
+        push: {
+          changes: [{ created, new: { type: 'branch', name: 'SMART-49' } }],
+        },
+      });
+      assert.equal(updates.length, actor?.uuid === ownUuid ? 1 : 0);
+    }
+    for (const event of [
+      'pullrequest:created',
+      'pullrequest:rejected',
+      'pullrequest:fulfilled',
+    ]) {
+      const updates = await updatesFor(event, {
+        repository,
+        actor,
+        pullrequest: pr,
+      });
+      assert.equal(updates.length, actor?.uuid === ownUuid ? 1 : 0);
+    }
+  }
+});
+
+test('PR sem referência usa somente commits próprios no fallback', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      values: [
+        { hash: 'mine', message: 'SMART-1', author: ownAuthor },
+        { hash: 'other', message: 'SMART-2', author: otherAuthor },
+      ],
+    }),
+  );
+  const updates = await updatesFor('pullrequest:created', {
+    repository,
+    actor: { uuid: ownUuid },
+    pullrequest: {
+      id: 1,
+      source: { branch: { name: 'feature/no-reference' } },
+    },
+  });
+  assert.deepEqual(updates[0]?.tasks, ['SMART-1']);
+});
+
+test('pipeline com commit alvo de outro dev identifica somente contribuições próprias dos PRs', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/repositories/%7B%7D/%7Brepo%7D'))
+      return Response.json(repository);
+    if (url.includes('/pipelines/')) return Response.json(pipelineValue);
+    if (url.endsWith('/commit/abcdef'))
+      return Response.json({
+        hash: 'abcdef',
+        message: 'SMART-80',
+        author: otherAuthor,
+      });
+    if (url.endsWith('/commit/abcdef/pullrequests'))
+      return Response.json({
+        values: [
+          { id: 12, title: 'SMART-81', author: { uuid: ownUuid } },
+          { id: 13, title: 'SMART-82', author: { uuid: '{other-user}' } },
+        ],
+      });
+    if (url.endsWith('/pullrequests/12/commits'))
+      return Response.json({
+        values: [
+          { message: 'SMART-1', author: ownAuthor },
+          { message: 'SMART-2', author: otherAuthor },
+        ],
+      });
+    if (url.endsWith('/pullrequests/13/commits'))
+      return Response.json({
+        values: [
+          { message: 'SMART-3', author: otherAuthor },
+          { message: 'SMART-4' },
+        ],
+      });
+    throw new Error(`Chamada inesperada: ${url}`);
+  });
+  pipelineValue.target!.ref_name = 'SMART-83';
+  const updates = await updatesFor('pipeline:span_created', pipelinePayload);
+  assert.deepEqual(updates[0]?.tasks, ['SMART-81', 'SMART-1']);
+});
+
+test('pipeline sem contribuição própria ou sem autoria é ignorada, mesmo se disparada por mim', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/repositories/%7B%7D/%7Brepo%7D'))
+      return Response.json(repository);
+    if (url.includes('/pipelines/')) return Response.json(pipelineValue);
+    if (url.endsWith('/commit/abcdef'))
+      return Response.json({ message: 'SMART-49', author: otherAuthor });
+    if (url.endsWith('/commit/abcdef/pullrequests'))
+      return Response.json({ values: [] });
+    throw new Error(`Chamada inesperada: ${url}`);
+  });
+  assert.deepEqual(
+    await updatesFor('pipeline:span_created', {
+      ...pipelinePayload,
+      actor: { uuid: ownUuid },
+    }),
+    [],
+  );
+  pipelineValue.target = {
+    ref_name: 'SMART-49',
+    commit: { message: 'SMART-50' },
+  };
+  assert.deepEqual(
+    await updatesFor('pipeline:span_created', pipelinePayload),
+    [],
+  );
+  pipelineValue.target.commit!.author = ownAuthor;
+  const updates = await updatesFor('pipeline:span_created', pipelinePayload);
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
 });

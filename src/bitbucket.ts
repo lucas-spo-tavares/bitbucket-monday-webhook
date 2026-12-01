@@ -1,4 +1,4 @@
-import { requiredEnv } from './config';
+import { config, requiredConfig } from './config';
 import { requestJson } from './http';
 import type {
   Commit,
@@ -12,12 +12,12 @@ const root = 'https://api.bitbucket.org/2.0';
 const part = encodeURIComponent;
 
 export function hasToken(): boolean {
-  return Boolean(process.env.BITBUCKET_TOKEN?.trim());
+  return Boolean(config.bitbucketToken?.trim());
 }
 
 function headers() {
-  const token = requiredEnv('BITBUCKET_TOKEN');
-  const email = process.env.BITBUCKET_EMAIL?.trim();
+  const token = requiredConfig('bitbucketToken');
+  const email = config.bitbucketEmail?.trim();
   return {
     Authorization: email
       ? `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`

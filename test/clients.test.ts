@@ -1,11 +1,13 @@
+import { config } from '../src/config';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as bitbucket from '../src/bitbucket';
 import * as monday from '../src/monday';
 
-process.env.BITBUCKET_TOKEN = 'fake-bitbucket-token';
-process.env.MONDAY_TOKEN = 'fake-monday-token';
-delete process.env.BITBUCKET_EMAIL;
+config.bitbucketToken = 'fake-bitbucket-token';
+config.mondayToken = 'fake-monday-token';
+delete config.mondayUserId;
+delete config.bitbucketEmail;
 
 test('Bitbucket consulta repositório pelo UUID sem workspace fixo e autentica como Bearer', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -68,7 +70,7 @@ test('paginação externa não recebe token do Bitbucket', async (t) => {
 });
 
 test('API token pessoal usa email/Basic e credenciais não entram na URL', async (t) => {
-  process.env.BITBUCKET_EMAIL = 'example@example.org';
+  config.bitbucketEmail = 'example@example.org';
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.doesNotMatch(url, /example@|fake-bitbucket/);
     const expected = Buffer.from(
@@ -83,7 +85,7 @@ test('API token pessoal usa email/Basic e credenciais não entram na URL', async
   try {
     await bitbucket.commit({ full_name: 'auren1/wap_smart' }, 'abc');
   } finally {
-    delete process.env.BITBUCKET_EMAIL;
+    delete config.bitbucketEmail;
   }
 });
 
@@ -309,4 +311,138 @@ test('Monday retorna task não encontrada quando não há boards com o prefixo',
     /Identificadores não encontrados/,
   );
   assert.equal(fetchMock.mock.callCount(), 1);
+});
+
+test('Monday filtra alocação direta em qualquer coluna de pessoas, sem confundir equipe com usuário', async (t) => {
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (_url: string, init: RequestInit) => {
+      const request = JSON.parse(init.body as string);
+      if (request.variables.page)
+        return Response.json({ data: { boards: [smartBoard] } });
+      assert.match(request.query, /PeopleValue/);
+      assert.match(request.query, /persons_and_teams/);
+      return Response.json({
+        data: {
+          boards: [
+            {
+              items_page: {
+                cursor: null,
+                items: [
+                  {
+                    id: 'mine',
+                    column_values: [
+                      { text: 'SMART-1' },
+                      {
+                        text: 'Outro dev',
+                        persons_and_teams: [{ id: '20', kind: 'person' }],
+                      },
+                      {
+                        text: 'Lucas',
+                        persons_and_teams: [{ id: 10, kind: 'person' }],
+                      },
+                    ],
+                  },
+                  {
+                    id: 'shared',
+                    column_values: [
+                      { text: 'SMART-2' },
+                      {
+                        text: 'Lucas e outro dev',
+                        persons_and_teams: [
+                          { id: '20', kind: 'person' },
+                          { id: '10', kind: 'person' },
+                        ],
+                      },
+                    ],
+                  },
+                  {
+                    id: 'other',
+                    column_values: [
+                      { text: 'SMART-3' },
+                      {
+                        text: 'Outro dev',
+                        persons_and_teams: [{ id: '20', kind: 'person' }],
+                      },
+                    ],
+                  },
+                  {
+                    id: 'team',
+                    column_values: [
+                      { text: 'SMART-4' },
+                      {
+                        text: 'Equipe',
+                        persons_and_teams: [{ id: '10', kind: 'team' }],
+                      },
+                    ],
+                  },
+                  {
+                    id: 'unassigned',
+                    column_values: [
+                      { text: 'SMART-5' },
+                      { text: null, persons_and_teams: [] },
+                    ],
+                  },
+                  {
+                    id: 'no-people-column',
+                    column_values: [{ text: 'SMART-6' }],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      });
+    },
+  );
+  assert.deepEqual(
+    Object.fromEntries(
+      await monday.resolve(
+        ['SMART-1', 'SMART-2', 'SMART-3', 'SMART-4', 'SMART-5', 'SMART-6'],
+        '10',
+      ),
+    ),
+    { 'SMART-1': 'mine', 'SMART-2': 'shared' },
+  );
+});
+
+test('Monday verifica alocação também nas páginas seguintes', async (t) => {
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (_url: string, init: RequestInit) => {
+      const request = JSON.parse(init.body as string);
+      if (request.variables.page)
+        return Response.json({ data: { boards: [smartBoard] } });
+      if (request.variables.boardId)
+        return Response.json({
+          data: { boards: [{ items_page: { cursor: 'next', items: [] } }] },
+        });
+      assert.match(request.query, /persons_and_teams/);
+      return Response.json({
+        data: {
+          next_items_page: {
+            cursor: null,
+            items: [
+              {
+                id: 'mine',
+                column_values: [
+                  { text: 'SMART-1' },
+                  {
+                    text: 'Lucas',
+                    persons_and_teams: [{ id: '10', kind: 'person' }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      });
+    },
+  );
+  assert.deepEqual(
+    Object.fromEntries(await monday.resolve(['SMART-1'], '10')),
+    { 'SMART-1': 'mine' },
+  );
 });

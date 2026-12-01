@@ -1,10 +1,16 @@
+export interface User {
+  uuid?: string;
+}
+
 export interface Commit {
+  author?: { user?: User };
   hash?: string;
   message?: string;
   links?: { html?: { href: string } };
 }
 
 export interface PullRequest {
+  author?: User;
   id: number;
   title?: string;
   description?: string;
@@ -54,6 +60,7 @@ export interface Span {
 }
 
 export interface Payload {
+  actor?: User;
   repository?: Repository;
   push?: { changes?: PushChange[] };
   pullrequest?: PullRequest;

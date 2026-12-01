@@ -4,21 +4,6 @@ Parameters:
   FunctionName:
     Type: String
     Default: bitbucket-monday-webhook
-  MondayToken:
-    Type: String
-    NoEcho: true
-    MinLength: 1
-  BitbucketWebhookSecret:
-    Type: String
-    NoEcho: true
-    MinLength: 1
-  BitbucketToken:
-    Type: String
-    NoEcho: true
-    Default: ''
-  BitbucketEmail:
-    Type: String
-    Default: ''
 Resources:
   WebhookLogs:
     Type: AWS::Logs::LogGroup
@@ -66,16 +51,6 @@ Resources:
         ZipFile:
           exports.handler = async () => { throw new Error('Execute npm run
           deploy para incluir o bundle compilado.'); };
-      Environment:
-        Variables:
-          MONDAY_TOKEN:
-            Ref: MondayToken
-          BITBUCKET_WEBHOOK_SECRET:
-            Ref: BitbucketWebhookSecret
-          BITBUCKET_TOKEN:
-            Ref: BitbucketToken
-          BITBUCKET_EMAIL:
-            Ref: BitbucketEmail
   WebhookUrl:
     Type: AWS::Lambda::Url
     Properties:

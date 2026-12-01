@@ -1,8 +1,15 @@
 import * as bitbucket from './bitbucket';
-import { environmentFor } from './config';
+import { config, environmentFor, type Config } from './config';
 import { renderMessage } from './messages';
 import { taskIds } from './tasks';
-import type { Payload, PullRequest, Repository, Span, Update } from './types';
+import type {
+  Commit,
+  Payload,
+  PullRequest,
+  Repository,
+  Span,
+  Update,
+} from './types';
 
 export const supportedEvents = new Set([
   'repo:push',
@@ -23,6 +30,21 @@ function prTexts(pr: PullRequest): Array<string | undefined> {
   return [pr.title, pr.description, pr.source?.branch?.name];
 }
 
+// Sem identidade vinculada à conta, não autorizar por nome/email ou pelo pusher.
+function allowedUser(uuid: string | undefined): boolean {
+  const configured = config.bitbucketUserUuid;
+  if (configured === undefined) return true;
+  const normalize = (value: string) =>
+    value.trim().replace(/[{}]/g, '').toLowerCase();
+  return Boolean(
+    uuid && normalize(configured) && normalize(uuid) === normalize(configured),
+  );
+}
+
+function allowedCommit(commit: Commit | undefined): boolean {
+  return allowedUser(commit?.author?.user?.uuid);
+}
+
 function attributes(span: Span): Record<string, string> {
   return Object.fromEntries(
     (span.attributes ?? []).map(({ key, value }) => [
@@ -35,14 +57,21 @@ function attributes(span: Span): Record<string, string> {
 export async function updatesFor(
   event: string,
   payload: Payload,
+  configuration: Config | ((repository: Repository) => Config) = config,
 ): Promise<Update[]> {
   if (event === 'pipeline:span_created') {
-    return pipelineUpdates(payload);
+    return pipelineUpdates(payload, configuration);
   }
   const repository = payload.repository;
   if (!repository?.full_name) {
     throw new Error('Evento sem repositório');
   }
+  const cfg =
+    typeof configuration === 'function'
+      ? configuration(repository)
+      : configuration;
+  const tasksFor = (texts: Array<string | undefined>) =>
+    taskIds(texts, cfg.taskPrefixes);
   const base = repoUrl(repository);
 
   if (event === 'repo:push') {
@@ -52,15 +81,20 @@ export async function updatesFor(
         continue;
       }
       const branch = change.new;
-      const branchTasks = taskIds([branch.name]);
+      const branchTasks = tasksFor([branch.name]);
       const branchUrl =
         branch.links?.html?.href ??
         `${base}/src/${encodeURIComponent(branch.name)}`;
       if (change.created && branch.type === 'branch') {
+        if (!allowedUser(payload.actor?.uuid)) continue;
         // Usar somente os commits recebidos; não percorrer todo o histórico herdado.
         const tasks = branchTasks.length
           ? branchTasks
-          : taskIds((change.commits ?? []).map((commit) => commit.message));
+          : tasksFor(
+              (change.commits ?? [])
+                .filter(allowedCommit)
+                .map((commit) => commit.message),
+            );
         if (tasks.length) {
           updates.push({
             tasks,
@@ -79,7 +113,11 @@ export async function updatesFor(
       const commits = branchTasks.length
         ? (change.commits ?? [])
         : await bitbucket.pushCommits(repository, change);
-      if (!commits.length && branchTasks.length) {
+      if (
+        !commits.length &&
+        branchTasks.length &&
+        allowedUser(payload.actor?.uuid)
+      ) {
         updates.push({
           tasks: branchTasks,
           body: renderMessage({
@@ -93,7 +131,8 @@ export async function updatesFor(
         });
       }
       for (const commit of commits) {
-        const tasks = taskIds([branch.name, commit.message]);
+        if (!allowedCommit(commit)) continue;
+        const tasks = tasksFor([branch.name, commit.message]);
         if (!tasks.length || !commit.hash) {
           continue;
         }
@@ -118,17 +157,20 @@ export async function updatesFor(
     return updates;
   }
 
+  if (!allowedUser(payload.actor?.uuid)) return [];
   const pr = payload.pullrequest;
   if (!pr) {
     throw new Error('Evento sem pull request');
   }
-  let tasks = taskIds([pr.source?.branch?.name]);
+  let tasks = tasksFor([pr.source?.branch?.name]);
   if (!tasks.length) {
-    tasks = taskIds(prTexts(pr));
+    tasks = tasksFor(prTexts(pr));
   }
   if (!tasks.length && bitbucket.hasToken()) {
     const commits = await bitbucket.prCommits(repository, pr);
-    tasks = taskIds(commits.map((commit) => commit.message));
+    tasks = tasksFor(
+      commits.filter(allowedCommit).map((commit) => commit.message),
+    );
   }
   if (!tasks.length) {
     return [];
@@ -158,10 +200,13 @@ export async function updatesFor(
   ];
 }
 
-async function pipelineUpdates(payload: Payload): Promise<Update[]> {
+async function pipelineUpdates(
+  payload: Payload,
+  configuration: Config | ((repository: Repository) => Config),
+): Promise<Update[]> {
   if (!bitbucket.hasToken()) {
     console.info(
-      'Pipeline ignorada: BITBUCKET_TOKEN não configurado para consultar a execução',
+      'Pipeline ignorada: bitbucketToken não configurado para consultar a execução',
     );
     return [];
   }
@@ -188,6 +233,10 @@ async function pipelineUpdates(payload: Payload): Promise<Update[]> {
     seen.add(key);
     const repository =
       payload.repository ?? (await bitbucket.repository(repositoryUuid));
+    const cfg =
+      typeof configuration === 'function'
+        ? configuration(repository)
+        : configuration;
     const pipeline = await bitbucket.pipeline(repository, pipelineUuid);
     // COMPLETE no span não garante sucesso: consultar o resultado real da execução.
     if (pipeline.state?.name !== 'COMPLETED') {
@@ -201,16 +250,34 @@ async function pipelineUpdates(payload: Payload): Promise<Update[]> {
     const prs = hash
       ? await bitbucket.pullRequestsForCommit(repository, hash)
       : [];
-    const prCommits = (
-      await Promise.all(prs.map((pr) => bitbucket.prCommits(repository, pr)))
-    ).flat();
-    const tasks = taskIds([
-      target?.ref_name,
-      attrs['pipeline.target.ref_name'],
-      commit?.message,
-      ...prs.flatMap(prTexts),
-      ...prCommits.map((item) => item.message),
-    ]);
+    const prContributions = await Promise.all(
+      prs.map(async (pr) => {
+        const commits = (await bitbucket.prCommits(repository, pr)).filter(
+          allowedCommit,
+        );
+        return [
+          // A branch/título do PR só representa contribuição própria quando há commits próprios.
+          ...(config.bitbucketUserUuid === undefined ||
+          (commits.length && allowedUser(pr.author?.uuid))
+            ? prTexts(pr)
+            : []),
+          ...commits.map((item) => item.message),
+        ];
+      }),
+    );
+    const tasks = taskIds(
+      [
+        ...(allowedCommit(commit)
+          ? [
+              target?.ref_name,
+              attrs['pipeline.target.ref_name'],
+              commit?.message,
+            ]
+          : []),
+        ...prContributions.flat(),
+      ],
+      cfg.taskPrefixes,
+    );
     if (!tasks.length) {
       continue;
     }
@@ -244,6 +311,7 @@ async function pipelineUpdates(payload: Payload): Promise<Update[]> {
       selector
         ? [selector]
         : [target?.ref_name, attrs['pipeline.target.ref_name']],
+      cfg,
     );
     updates.push({
       tasks,

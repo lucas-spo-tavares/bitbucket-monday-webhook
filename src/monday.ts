@@ -1,4 +1,4 @@
-import { requiredEnv } from './config';
+import { config, requiredConfig } from './config';
 import { requestJson } from './http';
 
 async function query<T>(
@@ -10,7 +10,7 @@ async function query<T>(
     {
       method: 'POST',
       headers: {
-        Authorization: requiredEnv('MONDAY_TOKEN'),
+        Authorization: requiredConfig('mondayToken'),
         'Content-Type': 'application/json',
         'API-Version': '2026-10',
       },
@@ -62,17 +62,29 @@ async function accessibleBoardIds(tasks: Set<string>): Promise<string[]> {
   throw new Error('Limite de paginação de boards Monday excedido');
 }
 
-export async function resolve(tasks: string[]): Promise<Map<string, string>> {
+export async function resolve(
+  tasks: string[],
+  userId = config.mondayUserId,
+): Promise<Map<string, string>> {
   const matches = new Map<string, string>();
+  const assignedItems = new Set<string>();
   const wanted = new Set(tasks.map((task) => task.toUpperCase()));
   if (!wanted.size) {
     return matches;
   }
   const boardIds = await accessibleBoardIds(wanted);
-  const fields = 'cursor items { id column_values(types: [item_id]) { text } }';
+  const fields = userId
+    ? 'cursor items { id column_values(types: [item_id, people]) { text ... on PeopleValue { persons_and_teams { id kind } } } }'
+    : 'cursor items { id column_values(types: [item_id]) { text } }';
   type Page = {
     cursor: string | null;
-    items: Array<{ id: string; column_values: Array<{ text: string | null }> }>;
+    items: Array<{
+      id: string;
+      column_values: Array<{
+        text: string | null;
+        persons_and_teams?: Array<{ id: string | number; kind: string }>;
+      }>;
+    }>;
   };
   for (const boardId of boardIds) {
     const first = await query<{ boards: Array<{ items_page: Page }> }>(
@@ -87,7 +99,19 @@ export async function resolve(tasks: string[]): Promise<Map<string, string>> {
     }
     for (let count = 0; count < 20; count++) {
       for (const item of page.items) {
+        if (
+          item.column_values.some((column) =>
+            column.persons_and_teams?.some(
+              (person) =>
+                person.kind === 'person' && String(person.id) === userId,
+            ),
+          )
+        ) {
+          assignedItems.add(item.id);
+        }
         for (const column of item.column_values) {
+          // Colunas de pessoas têm texto de exibição, não o identificador da task.
+          if (column.persons_and_teams) continue;
           const task = column.text?.trim().toUpperCase();
           if (!task || !wanted.has(task)) {
             continue;
@@ -117,7 +141,9 @@ export async function resolve(tasks: string[]): Promise<Map<string, string>> {
       `Identificadores não encontrados nas colunas retornadas pela API do Monday: ${missing.join(', ')}`,
     );
   }
-  return matches;
+  return userId
+    ? new Map([...matches].filter(([, itemId]) => assignedItems.has(itemId)))
+    : matches;
 }
 
 export async function post(itemId: string, body: string): Promise<void> {

@@ -2,11 +2,13 @@ import type {
   LambdaFunctionURLEvent,
   APIGatewayProxyStructuredResultV2,
 } from 'aws-lambda';
-import { requiredEnv } from './config';
+import { config, repositoryConfig, repositoryName } from './config';
 import { supportedEvents, updatesFor } from './events';
 import * as monday from './monday';
 import { validSignature } from './security';
-import type { Payload } from './types';
+import type { Payload, Repository } from './types';
+
+class UnauthorizedRepository extends Error {}
 
 export async function handler(
   event: LambdaFunctionURLEvent,
@@ -37,24 +39,7 @@ export async function handler(
       event.isBase64Encoded ? 'base64' : 'utf8',
     );
 
-    if (
-      !validSignature(
-        raw,
-        headers['x-hub-signature'],
-        requiredEnv('BITBUCKET_WEBHOOK_SECRET'),
-      )
-    ) {
-      return response(401, 'Assinatura inválida');
-    }
-
     const eventKey = headers['x-event-key'];
-
-    if (!eventKey) {
-      return response(400, 'X-Event-Key ausente');
-    }
-    if (!supportedEvents.has(eventKey)) {
-      return response(200, 'Evento ignorado');
-    }
 
     let payload: Payload;
 
@@ -67,7 +52,40 @@ export async function handler(
       return response(400, 'JSON inválido');
     }
 
-    const updates = await updatesFor(eventKey, payload);
+    const signature = headers['x-hub-signature'];
+    const configurationFor = (repository: Repository) => {
+      const name = repositoryName(repository);
+      const cfg = name ? repositoryConfig(name) : undefined;
+      if (!cfg || !validSignature(raw, signature, cfg.secret)) {
+        throw new UnauthorizedRepository();
+      }
+      return cfg;
+    };
+
+    if (payload.repository) {
+      configurationFor(payload.repository);
+    } else if (
+      eventKey !== 'pipeline:span_created' ||
+      !Object.values(config.repositories).some(
+        (repository) =>
+          repository.secret?.trim() &&
+          validSignature(raw, signature, repository.secret),
+      )
+    ) {
+      return response(
+        401,
+        'Assinatura inválida ou repositório não configurado',
+      );
+    }
+
+    if (!eventKey) {
+      return response(400, 'X-Event-Key ausente');
+    }
+    if (!supportedEvents.has(eventKey)) {
+      return response(200, 'Evento ignorado');
+    }
+
+    const updates = await updatesFor(eventKey, payload, configurationFor);
     const tasks = [...new Set(updates.flatMap((update) => update.tasks))];
 
     if (!tasks.length) {
@@ -82,13 +100,18 @@ export async function handler(
     }
 
     // Resolver todas as tasks antes de começar a escrever evita falhas parciais de lookup.
-    const items = await monday.resolve(tasks);
+    // O filtro do Monday é global para todos os repositórios.
+    const items = await monday.resolve(tasks, config.mondayUserId);
+    if (!items.size) {
+      return response(200, 'Nenhuma task atribuída ao usuário configurado');
+    }
     let posted = 0;
     const seen = new Set<string>();
 
     for (const update of updates) {
       for (const task of update.tasks) {
-        const item = items.get(task)!;
+        const item = items.get(task);
+        if (!item) continue;
         const key = `${item}:${update.body}`;
         if (seen.has(key)) {
           continue;
@@ -110,6 +133,12 @@ export async function handler(
 
     return response(200, 'Atualizações publicadas');
   } catch (error) {
+    if (error instanceof UnauthorizedRepository) {
+      return response(
+        401,
+        'Assinatura inválida ou repositório não configurado',
+      );
+    }
     console.error(
       error instanceof Error ? error.message : 'Falha ao processar webhook',
     );

@@ -18,10 +18,6 @@ template.Resources.WebhookFunction.Properties.Code.ZipFile = readFileSync('dist/
 writeFileSync('dist/cloudformation.yaml', stringify(template));
 const parameters = {
   FunctionName: process.env.LAMBDA_FUNCTION_NAME,
-  MondayToken: process.env.MONDAY_TOKEN ?? '',
-  BitbucketWebhookSecret: process.env.BITBUCKET_WEBHOOK_SECRET ?? '',
-  BitbucketToken: process.env.BITBUCKET_TOKEN ?? '',
-  BitbucketEmail: process.env.BITBUCKET_EMAIL ?? '',
 };
 console.log(JSON.stringify(Object.entries(parameters).map(([ParameterKey, ParameterValue]) => ({ ParameterKey, ParameterValue }))));
 NODE

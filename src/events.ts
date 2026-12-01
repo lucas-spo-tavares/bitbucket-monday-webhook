@@ -54,6 +54,25 @@ function attributes(span: Span): Record<string, string> {
   );
 }
 
+function ignoredPushChange(
+  event: string,
+  repository: Repository,
+  branch: string,
+  reason: string,
+  commit?: Commit,
+): void {
+  console.info(
+    JSON.stringify({
+      event,
+      result: 'ignored_push_change',
+      repository: repository.full_name,
+      branch,
+      reason,
+      commit: commit?.hash,
+    }),
+  );
+}
+
 export async function updatesFor(
   event: string,
   payload: Payload,
@@ -86,7 +105,15 @@ export async function updatesFor(
         branch.links?.html?.href ??
         `${base}/src/${encodeURIComponent(branch.name)}`;
       if (change.created && branch.type === 'branch') {
-        if (!allowedUser(payload.actor?.uuid)) continue;
+        if (!allowedUser(payload.actor?.uuid)) {
+          ignoredPushChange(
+            event,
+            repository,
+            branch.name,
+            'Actor da criação de branch ausente ou diferente do usuário configurado',
+          );
+          continue;
+        }
         const commits = await bitbucket.pushCommits(repository, change);
         const tasks = tasksFor([
           branch.name,
@@ -104,10 +131,34 @@ export async function updatesFor(
               },
             }),
           });
+        } else {
+          ignoredPushChange(
+            event,
+            repository,
+            branch.name,
+            'Nenhuma task na branch ou nos commits com autoria autorizada',
+          );
         }
         continue;
       }
       const commits = await bitbucket.pushCommits(repository, change);
+      if (!commits.length) {
+        if (!branchTasks.length) {
+          ignoredPushChange(
+            event,
+            repository,
+            branch.name,
+            'Push sem commits disponíveis e sem task na branch',
+          );
+        } else if (!allowedUser(payload.actor?.uuid)) {
+          ignoredPushChange(
+            event,
+            repository,
+            branch.name,
+            'Actor do push sem commits ausente ou diferente do usuário configurado',
+          );
+        }
+      }
       if (
         !commits.length &&
         branchTasks.length &&
@@ -126,9 +177,29 @@ export async function updatesFor(
         });
       }
       for (const commit of commits) {
-        if (!allowedCommit(commit)) continue;
+        if (!allowedCommit(commit)) {
+          ignoredPushChange(
+            event,
+            repository,
+            branch.name,
+            commit.author?.user?.uuid
+              ? 'Autor do commit diferente do usuário configurado'
+              : 'Commit sem author.user.uuid; autoria não autorizada',
+            commit,
+          );
+          continue;
+        }
         const tasks = tasksFor([branch.name, commit.message]);
         if (!tasks.length || !commit.hash) {
+          ignoredPushChange(
+            event,
+            repository,
+            branch.name,
+            !tasks.length
+              ? 'Nenhuma task com os prefixos configurados na branch ou mensagem do commit'
+              : 'Commit sem hash',
+            commit,
+          );
           continue;
         }
         const url =

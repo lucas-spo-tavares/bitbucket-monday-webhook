@@ -832,3 +832,86 @@ test('fallback do commit alvo não autoriza autoria desconhecida', async () => {
   });
   assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
 });
+
+test('commit SMART-63 na branch EPIC-RBAC identifica a task quando a autoria é autorizada', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  const updates = await updatesFor('repo:push', {
+    repository,
+    push: {
+      changes: [
+        {
+          new: { type: 'branch', name: 'EPIC-RBAC' },
+          commits: [
+            {
+              hash: 'abc123',
+              message: 'SMART-63 tela de requisicoes da api',
+              author: ownAuthor,
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    updates.map((update) => update.tasks),
+    [['SMART-63']],
+  );
+  assert.match(updates[0]!.body, /EPIC-RBAC/);
+});
+
+test('push ignorado registra motivo específico sem expor mensagem ou identidade do autor', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  const logs = mock.method(console, 'info', () => {});
+  for (const author of [undefined, otherAuthor, ownAuthor]) {
+    const updates = await updatesFor('repo:push', {
+      repository,
+      actor: { uuid: ownUuid },
+      push: {
+        changes: [
+          {
+            new: { type: 'branch', name: 'EPIC-RBAC' },
+            commits: [
+              { hash: 'abc123', message: 'mensagem privada sem task', author },
+            ],
+          },
+        ],
+      },
+    });
+    assert.deepEqual(updates, []);
+  }
+  const entries = logs.mock.calls.map((call) =>
+    JSON.parse(String(call.arguments[0])),
+  );
+  assert.deepEqual(
+    entries.map((entry) => entry.reason),
+    [
+      'Commit sem author.user.uuid; autoria não autorizada',
+      'Autor do commit diferente do usuário configurado',
+      'Nenhuma task com os prefixos configurados na branch ou mensagem do commit',
+    ],
+  );
+  for (const entry of entries) {
+    assert.equal(entry.branch, 'EPIC-RBAC');
+    assert.equal(entry.commit, 'abc123');
+    assert.equal(entry.repository, repository.full_name);
+  }
+  assert.doesNotMatch(
+    JSON.stringify(entries),
+    /mensagem privada|other-user|c598eb1d/,
+  );
+});
+
+test('push sem commits nem task na branch registra falta de dados', async () => {
+  const logs = mock.method(console, 'info', () => {});
+  assert.deepEqual(
+    await updatesFor('repo:push', {
+      repository,
+      push: { changes: [{ new: { type: 'branch', name: 'EPIC-RBAC' } }] },
+    }),
+    [],
+  );
+  assert.equal(
+    JSON.parse(String(logs.mock.calls[0]?.arguments[0])).reason,
+    'Push sem commits disponíveis e sem task na branch',
+  );
+});

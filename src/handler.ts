@@ -78,6 +78,14 @@ export async function handler(
       );
     }
 
+    console.info(
+      JSON.stringify({
+        event: eventKey,
+        result: 'received',
+        body: payload,
+      }),
+    );
+
     if (!eventKey) {
       return response(400, 'X-Event-Key ausente');
     }

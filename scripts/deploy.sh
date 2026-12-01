@@ -15,7 +15,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parse, stringify } from 'yaml';
 const template = parse(readFileSync('cloudformation.yaml', 'utf8'));
 template.Resources.WebhookFunction.Properties.Code.ZipFile = readFileSync('dist/index.cjs', 'utf8');
-writeFileSync('dist/cloudformation.yaml', stringify(template));
+const serialized = stringify(template, { lineWidth: 0 });
+const templateBytes = Buffer.byteLength(serialized, 'utf8');
+if (templateBytes > 51_200) {
+  throw new Error(`Template gerado tem ${templateBytes} bytes; o limite do deploy direto é 51200 bytes. Reduza o bundle ou configure o envio do template por S3.`);
+}
+writeFileSync('dist/cloudformation.yaml', serialized);
 const parameters = {
   FunctionName: process.env.LAMBDA_FUNCTION_NAME,
 };

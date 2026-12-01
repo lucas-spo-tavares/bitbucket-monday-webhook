@@ -6,6 +6,7 @@ await mkdir('dist', { recursive: true });
 await build({
   entryPoints: ['src/handler.ts'],
   bundle: true,
+  minify: true,
   platform: 'node',
   target: 'node22',
   format: 'cjs',

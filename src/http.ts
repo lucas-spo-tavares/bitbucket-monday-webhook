@@ -1,3 +1,12 @@
+export class ApiError extends Error {
+  constructor(
+    readonly hostname: string,
+    readonly status: number,
+  ) {
+    super(`API ${hostname}: HTTP ${status}`);
+  }
+}
+
 export async function requestJson<T>(
   url: string,
   init: RequestInit = {},
@@ -9,7 +18,7 @@ export async function requestJson<T>(
   });
   if (!response.ok) {
     // Não incluir headers, tokens ou o corpo da resposta nos logs.
-    throw new Error(`API ${new URL(url).hostname}: HTTP ${response.status}`);
+    throw new ApiError(new URL(url).hostname, response.status);
   }
   try {
     return (await response.json()) as T;

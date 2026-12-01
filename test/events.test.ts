@@ -27,6 +27,9 @@ beforeEach(() => {
     if (url.endsWith('/repositories/%7B%7D/%7Brepo%7D')) {
       return Response.json(repository);
     }
+    if (url.includes('/pipelines?') || url.includes('/commits?')) {
+      return Response.json({ values: [] });
+    }
     if (url.includes('/pipelines/')) {
       return Response.json(pipelineValue);
     }
@@ -85,9 +88,12 @@ test('sem token processa push truncado e PRs com os dados do webhook, sem consul
   assert.equal(fetchMock.mock.callCount(), 0);
 });
 
-test('prioriza a branch sem chamadas adicionais mesmo quando há token', async () => {
-  const fetchMock = mock.method(globalThis, 'fetch', async () => {
-    throw new Error('Não deveria consultar Bitbucket');
+test('push truncado consulta commits mesmo com task na branch', async () => {
+  const urls: string[] = [];
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url);
+    assert.match(url, /include=new&exclude=old/);
+    return Response.json({ values: [{ hash: 'new', message: 'SMART-50' }] });
   });
   const updates = await updatesFor('repo:push', {
     repository,
@@ -95,19 +101,15 @@ test('prioriza a branch sem chamadas adicionais mesmo quando há token', async (
       changes: [
         {
           truncated: true,
-          new: { type: 'branch', name: 'smart-49-rbac' },
-          commits: [{ hash: 'abc', message: 'fix' }],
+          old: { target: { hash: 'old' } },
+          new: { type: 'branch', name: 'SMART-49', target: { hash: 'new' } },
+          commits: [{ hash: 'new', message: 'fix' }],
         },
       ],
     },
   });
-  assert.deepEqual(updates[0]?.tasks, ['SMART-49']);
-  const pullRequest = await updatesFor('pullrequest:created', {
-    repository,
-    pullrequest: pr,
-  });
-  assert.deepEqual(pullRequest[0]?.tasks, ['SMART-49']);
-  assert.equal(fetchMock.mock.callCount(), 0);
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
+  assert.equal(urls.length, 1);
 });
 
 test('PR sem referência busca commits apenas com token; pipeline sem token é ignorada', async (t) => {
@@ -170,7 +172,7 @@ const pipelinePayload: Payload = {
   ],
 };
 
-test('branch criada publica link e prioriza a task no nome da branch', async () => {
+test('branch criada reúne tasks do nome e das mensagens dos commits', async () => {
   const updates = await updatesFor('repo:push', {
     repository,
     push: {
@@ -183,7 +185,7 @@ test('branch criada publica link e prioriza a task no nome da branch', async () 
       ],
     },
   });
-  assert.deepEqual(updates[0]?.tasks, ['SMART-49']);
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
   assert.match(updates[0]!.body, /Branch criada/);
   assert.match(
     updates[0]!.body,
@@ -214,14 +216,14 @@ test('push associa cada commit às suas próprias tasks e escapa HTML', async ()
   assert.match(updates[0]!.body, /&lt;script>/);
 });
 
-test('PR aberto, rejeitado e mergeado usam a task da branch sem consultar commits', async () => {
+test('PR aberto, rejeitado e mergeado reúnem tasks da branch e dos commits', async () => {
   for (const [event, label] of [
     ['pullrequest:created', 'PR aberto'],
     ['pullrequest:rejected', 'PR fechado sem merge'],
     ['pullrequest:fulfilled', 'PR mergeado'],
   ]) {
     const updates = await updatesFor(event!, { repository, pullrequest: pr });
-    assert.deepEqual(updates[0]?.tasks, ['SMART-49']);
+    assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
     assert.ok(updates[0]!.body.includes(label!));
     assert.match(updates[0]!.body, /master/);
     assert.match(updates[0]!.body, /pull-requests\/12/);
@@ -324,6 +326,9 @@ test('pipeline sem repository no payload resolve UUID de qualquer workspace', as
         'https://api.bitbucket.org/2.0/repositories/outro-workspace/outro-repo/',
       ),
     );
+    if (url.includes('/pipelines?') || url.includes('/commits?')) {
+      return Response.json({ values: [] });
+    }
     if (url.includes('/pipelines/')) {
       return Response.json(pipelineValue);
     }
@@ -341,7 +346,7 @@ test('pipeline sem repository no payload resolve UUID de qualquer workspace', as
     updates[0]!.body,
     /outro-workspace\/outro-repo\/pipelines\/results\/42/,
   );
-  assert.equal(urls.length, 4);
+  assert.equal(urls.length, 6);
 });
 
 test('overrides de prefixos valem para branches, commits, PRs e pipelines', async () => {
@@ -510,6 +515,8 @@ test('pipeline com commit alvo de outro dev identifica somente contribuições p
   mock.method(globalThis, 'fetch', async (url: string) => {
     if (url.endsWith('/repositories/%7B%7D/%7Brepo%7D'))
       return Response.json(repository);
+    if (url.includes('/pipelines?') || url.includes('/commits?'))
+      return Response.json({ values: [] });
     if (url.includes('/pipelines/')) return Response.json(pipelineValue);
     if (url.endsWith('/commit/abcdef'))
       return Response.json({
@@ -550,6 +557,8 @@ test('pipeline sem contribuição própria ou sem autoria é ignorada, mesmo se 
   mock.method(globalThis, 'fetch', async (url: string) => {
     if (url.endsWith('/repositories/%7B%7D/%7Brepo%7D'))
       return Response.json(repository);
+    if (url.includes('/pipelines?') || url.includes('/commits?'))
+      return Response.json({ values: [] });
     if (url.includes('/pipelines/')) return Response.json(pipelineValue);
     if (url.endsWith('/commit/abcdef'))
       return Response.json({ message: 'SMART-49', author: otherAuthor });
@@ -574,5 +583,252 @@ test('pipeline sem contribuição própria ou sem autoria é ignorada, mesmo se 
   );
   pipelineValue.target.commit!.author = ownAuthor;
   const updates = await updatesFor('pipeline:span_created', pipelinePayload);
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
+});
+
+test('PR combina branch, título, descrição e apenas commits próprios, sem duplicar tasks', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      values: [
+        { message: 'SMART-4 SMART-1', author: ownAuthor },
+        { message: 'SMART-5', author: otherAuthor },
+        { message: 'SMART-6' },
+      ],
+    }),
+  );
+  const updates = await updatesFor('pullrequest:created', {
+    repository,
+    actor: { uuid: ownUuid },
+    pullrequest: {
+      ...pr,
+      title: 'SMART-2',
+      description: 'SMART-3',
+      source: { branch: { name: 'SMART-1' } },
+    },
+  });
+  assert.deepEqual(updates[0]?.tasks, [
+    'SMART-1',
+    'SMART-2',
+    'SMART-3',
+    'SMART-4',
+  ]);
+});
+
+test('branch criada completa commits truncados e filtra autoria mesmo com task no nome', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.match(url, /commits\?include=new$/);
+    return Response.json({
+      values: [
+        { message: 'SMART-2', author: ownAuthor },
+        { message: 'SMART-3', author: otherAuthor },
+        { message: 'SMART-4' },
+      ],
+    });
+  });
+  const updates = await updatesFor('repo:push', {
+    repository,
+    actor: { uuid: ownUuid },
+    push: {
+      changes: [
+        {
+          created: true,
+          truncated: true,
+          new: { type: 'branch', name: 'SMART-1', target: { hash: 'new' } },
+        },
+      ],
+    },
+  });
+  assert.deepEqual(updates[0]?.tasks, ['SMART-1', 'SMART-2']);
+});
+
+test('pipeline inclui commits anteriores ao alvo sem PR e respeita autoria', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/repositories/%7B%7D/%7Brepo%7D'))
+      return Response.json(repository);
+    if (url.includes('/pipelines/')) return Response.json(pipelineValue);
+    if (url.includes('/pipelines?')) return Response.json({ values: [] });
+    if (url.endsWith('/commit/abcdef/pullrequests'))
+      return Response.json({ values: [] });
+    if (url.endsWith('/commit/abcdef'))
+      return Response.json({ message: 'SMART-80', author: otherAuthor });
+    assert.match(url, /commits\?include=abcdef$/);
+    return Response.json({
+      values: [
+        { message: 'SMART-1 SMART-1', author: ownAuthor },
+        { message: 'SMART-2', author: otherAuthor },
+        { message: 'SMART-3' },
+      ],
+    });
+  });
+  const updates = await updatesFor('pipeline:span_created', pipelinePayload);
+  assert.deepEqual(updates[0]?.tasks, ['SMART-1']);
+});
+
+test('push sem permissão usa commits do payload e continua a próxima alteração', async () => {
+  const warnings = mock.method(console, 'warn', () => {});
+  mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response('sensitive response', { status: 403 }),
+  );
+  const updates = await updatesFor('repo:push', {
+    repository,
+    push: {
+      changes: [
+        {
+          truncated: true,
+          new: { name: 'SMART-1', target: { hash: 'a' } },
+          commits: [{ hash: 'a', message: 'SMART-2' }],
+        },
+        {
+          new: { name: 'development' },
+          commits: [{ hash: 'b', message: 'SMART-3' }],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    updates.map((update) => update.tasks),
+    [['SMART-1', 'SMART-2'], ['SMART-3']],
+  );
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.match(String(warnings.mock.calls[0]?.arguments[0]), /HTTP 403/);
+  assert.doesNotMatch(
+    String(warnings.mock.calls[0]?.arguments[0]),
+    /sensitive response|fake-bitbucket/,
+  );
+});
+
+test('PR sem permissão de commits mantém referências do webhook', async () => {
+  const warnings = mock.method(console, 'warn', () => {});
+  mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response(null, { status: 403 }),
+  );
+  const updates = await updatesFor('pullrequest:created', {
+    repository,
+    pullrequest: pr,
+  });
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49']);
+  assert.equal(warnings.mock.callCount(), 1);
+});
+
+test('pipeline sem permissão de PR continua com commit alvo e histórico', async () => {
+  const warnings = mock.method(console, 'warn', () => {});
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/pipelines/')) return Response.json(pipelineValue);
+    if (url.includes('/pipelines?')) return Response.json({ values: [] });
+    if (url.includes('/commits?'))
+      return Response.json({ values: [{ message: 'SMART-50' }] });
+    if (url.endsWith('/commit/abcdef'))
+      return Response.json({ message: 'SMART-49' });
+    if (url.endsWith('/pullrequests'))
+      return new Response(null, { status: 403 });
+    throw new Error(`Chamada inesperada: ${url}`);
+  });
+  const updates = await updatesFor('pipeline:span_created', {
+    ...pipelinePayload,
+    repository,
+  });
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
+  assert.equal(warnings.mock.callCount(), 1);
+});
+
+test('pipeline sem acesso ao histórico mantém alvo e PRs sem expandir intervalo', async () => {
+  const warnings = mock.method(console, 'warn', () => {});
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/pipelines/')) return Response.json(pipelineValue);
+    if (url.includes('/pipelines?')) return new Response(null, { status: 403 });
+    if (url.endsWith('/commit/abcdef'))
+      return Response.json({ message: 'SMART-49' });
+    if (url.endsWith('/pullrequests')) return Response.json({ values: [pr] });
+    if (url.endsWith('/pullrequests/12/commits'))
+      return Response.json({ values: [{ message: 'SMART-50' }] });
+    throw new Error(`Chamada inesperada: ${url}`);
+  });
+  const updates = await updatesFor('pipeline:span_created', {
+    ...pipelinePayload,
+    repository,
+  });
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
+  assert.equal(warnings.mock.callCount(), 1);
+});
+
+test('execução sem acesso é pulada e o próximo span continua', async () => {
+  const warnings = mock.method(console, 'warn', () => {});
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/pipelines/blocked'))
+      return new Response(null, { status: 403 });
+    if (url.endsWith('/pipelines/allowed'))
+      return Response.json({
+        ...pipelineValue,
+        target: { ref_name: 'SMART-49', commit: { message: 'SMART-50' } },
+      });
+    throw new Error(`Chamada inesperada: ${url}`);
+  });
+  const updates = await updatesFor('pipeline:span_created', {
+    repository,
+    resourceSpans: [
+      {
+        scopeSpans: [
+          {
+            spans: ['blocked', 'allowed'].map((uuid) => ({
+              name: 'bbc.pipeline_run',
+              attributes: [
+                {
+                  key: 'pipeline.repository.uuid',
+                  value: { stringValue: '{repo}' },
+                },
+                { key: 'pipeline.uuid', value: { stringValue: uuid } },
+              ],
+            })),
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
+  assert.equal(warnings.mock.callCount(), 1);
+});
+
+test('repositório da pipeline sem acesso é ignorado com aviso', async () => {
+  const warnings = mock.method(console, 'warn', () => {});
+  mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response(null, { status: 403 }),
+  );
+  assert.deepEqual(
+    await updatesFor('pipeline:span_created', pipelinePayload),
+    [],
+  );
+  assert.equal(warnings.mock.callCount(), 1);
+});
+
+test('fallback do commit alvo não autoriza autoria desconhecida', async () => {
+  config.bitbucketUserUuid = ownUuid;
+  mock.method(console, 'warn', () => {});
+  mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/pipelines/')) return Response.json(pipelineValue);
+    return new Response(null, { status: 403 });
+  });
+  pipelineValue.target!.ref_name = 'SMART-49';
+  pipelineValue.target!.commit!.message = 'SMART-50';
+  assert.deepEqual(
+    await updatesFor('pipeline:span_created', {
+      ...pipelinePayload,
+      repository,
+    }),
+    [],
+  );
+  pipelineValue.target!.commit!.author = ownAuthor;
+  const updates = await updatesFor('pipeline:span_created', {
+    ...pipelinePayload,
+    repository,
+  });
   assert.deepEqual(updates[0]?.tasks, ['SMART-49', 'SMART-50']);
 });

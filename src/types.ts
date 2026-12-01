@@ -42,9 +42,13 @@ export interface PushChange {
 export interface Pipeline {
   uuid: string;
   build_number: number;
+  created_on?: string;
+  completed_on?: string;
   target?: {
+    type?: string;
+    ref_type?: string;
     ref_name?: string;
-    selector?: { pattern?: string; name?: string };
+    selector?: { type?: string; pattern?: string; name?: string };
     commit?: Commit;
   };
   state?: { name?: string; result?: { name?: string } };

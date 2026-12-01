@@ -22,7 +22,7 @@ test('Bitbucket consulta repositório pelo UUID sem workspace fixo e autentica c
     return Response.json({ full_name: 'auren1/wap_smart' });
   });
   assert.equal(
-    (await bitbucket.repository('{repo}')).full_name,
+    (await bitbucket.repository('{repo}'))?.full_name,
     'auren1/wap_smart',
   );
 });
@@ -445,4 +445,122 @@ test('Monday verifica alocação também nas páginas seguintes', async (t) => {
     Object.fromEntries(await monday.resolve(['SMART-1'], '10')),
     { 'SMART-1': 'mine' },
   );
+});
+
+test('pipeline pagina execuções e usa o último sucesso anterior da mesma branch e seletor', async (t) => {
+  const current = {
+    uuid: 'current',
+    build_number: 42,
+    created_on: '2026-12-01T12:00:00Z',
+    target: {
+      type: 'pipeline_ref_target',
+      ref_type: 'branch',
+      ref_name: 'master',
+      selector: { type: 'custom', pattern: 'deploy-prod' },
+      commit: { hash: 'new' },
+    },
+  };
+  const successful = {
+    ...current,
+    uuid: 'previous',
+    build_number: 35,
+    completed_on: '2026-12-01T11:00:00Z',
+    state: { name: 'COMPLETED', result: { name: 'SUCCESSFUL' } },
+    target: { ...current.target, commit: { hash: 'old' } },
+  };
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url);
+    if (url.includes('/commits?')) {
+      assert.match(url, /include=new&exclude=old$/);
+      return Response.json({ values: [{ hash: 'new', message: 'SMART-1' }] });
+    }
+    if (url.includes('page=2'))
+      return Response.json({
+        values: [successful],
+        next: 'https://example.org/unused',
+      });
+    const query = new URL(url).searchParams;
+    assert.equal(query.get('target.ref_name'), 'master');
+    assert.equal(query.get('sort'), '-created_on');
+    return Response.json({
+      values: [
+        { ...successful, build_number: 43 },
+        {
+          ...successful,
+          build_number: 41,
+          completed_on: '2026-12-01T13:00:00Z',
+        },
+        {
+          ...successful,
+          build_number: 40,
+          target: { ...successful.target, ref_name: 'release' },
+        },
+        {
+          ...successful,
+          build_number: 39,
+          target: {
+            ...successful.target,
+            selector: { type: 'custom', pattern: 'tests' },
+          },
+        },
+        {
+          ...successful,
+          build_number: 38,
+          state: { name: 'COMPLETED', result: { name: 'FAILED' } },
+        },
+      ],
+      next: 'https://api.bitbucket.org/2.0/repositories/auren1/wap_smart/pipelines?page=2',
+    });
+  });
+  assert.deepEqual(
+    await bitbucket.pipelineCommits({ full_name: 'auren1/wap_smart' }, current),
+    [{ hash: 'new', message: 'SMART-1' }],
+  );
+  assert.equal(urls.length, 3);
+});
+
+test('primeira pipeline busca histórico paginado até o alvo e falha ao exceder o limite', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/pipelines?')) return Response.json({ values: [] });
+    calls++;
+    assert.equal(new URL(url).searchParams.get('include'), 'new');
+    assert.equal(new URL(url).searchParams.get('exclude'), null);
+    return Response.json({ values: [], next: url });
+  });
+  await assert.rejects(
+    bitbucket.pipelineCommits(
+      { full_name: 'auren1/wap_smart' },
+      {
+        uuid: 'current',
+        build_number: 1,
+        target: { commit: { hash: 'new' } },
+      },
+    ),
+    /Limite de paginação/,
+  );
+  assert.equal(calls, 20);
+});
+
+test('falhas de autenticação são opcionais, mas outros erros HTTP continuam sendo propagados', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  let status = 401;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response(null, { status }),
+  );
+  assert.deepEqual(
+    await bitbucket.prCommits({ full_name: 'auren1/wap_smart' }, { id: 1 }),
+    [],
+  );
+  assert.equal(warnings.mock.callCount(), 1);
+  for (status of [404, 429, 500]) {
+    await assert.rejects(
+      bitbucket.prCommits({ full_name: 'auren1/wap_smart' }, { id: 1 }),
+      new RegExp(`HTTP ${status}`),
+    );
+  }
+  assert.equal(warnings.mock.callCount(), 1);
 });

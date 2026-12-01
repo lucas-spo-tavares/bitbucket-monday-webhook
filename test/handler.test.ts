@@ -426,3 +426,104 @@ test('exige autoria no Bitbucket e alocação no Monday antes de publicar', asyn
   assert.equal((await handler(own)).statusCode, 200);
   assert.equal(posted, 1);
 });
+
+test('tasks descobertas nos commits de PR passam pelos filtros de autoria e responsável', async (t) => {
+  const token = config.bitbucketToken;
+  config.bitbucketToken = 'fake-bitbucket-token';
+  config.bitbucketUserUuid = '{me}';
+  config.mondayUserId = '10';
+  t.after(() => {
+    config.bitbucketToken = token;
+  });
+  const posted: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('https://api.bitbucket.org/')) {
+      assert.match(url, /pullrequests\/12\/commits$/);
+      return Response.json({
+        values: [
+          { message: 'SMART-50 SMART-52', author: { user: { uuid: '{me}' } } },
+          { message: 'SMART-51', author: { user: { uuid: '{other}' } } },
+        ],
+      });
+    }
+    const request = JSON.parse(init.body as string);
+    if (request.variables.page) return Response.json(discoveryResponse);
+    if (request.query.includes('create_update')) {
+      posted.push(request.variables.itemId);
+      return Response.json({ data: { create_update: { id: '1' } } });
+    }
+    return Response.json({
+      data: {
+        boards: [
+          {
+            items_page: {
+              cursor: null,
+              items: [
+                {
+                  id: 'branch-task',
+                  column_values: [
+                    { text: 'SMART-49' },
+                    { persons_and_teams: [{ id: '20', kind: 'person' }] },
+                  ],
+                },
+                {
+                  id: 'commit-task',
+                  column_values: [
+                    { text: 'SMART-50' },
+                    { persons_and_teams: [{ id: '10', kind: 'person' }] },
+                  ],
+                },
+                {
+                  id: 'unassigned-task',
+                  column_values: [{ text: 'SMART-52' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+  });
+  const request = event(
+    JSON.stringify({
+      repository: payload.repository,
+      actor: { uuid: '{me}' },
+      pullrequest: { id: 12, source: { branch: { name: 'SMART-49' } } },
+    }),
+  );
+  request.headers['X-Event-Key'] = 'pullrequest:created';
+  assert.equal((await handler(request)).statusCode, 200);
+  assert.deepEqual(posted, ['commit-task']);
+});
+
+test('PR com consulta opcional negada retorna sucesso e publica usando o webhook', async (t) => {
+  const token = config.bitbucketToken;
+  config.bitbucketToken = 'fake-bitbucket-token';
+  t.after(() => {
+    config.bitbucketToken = token;
+  });
+  const warning = t.mock.method(console, 'warn', () => {});
+  let posted = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('https://api.bitbucket.org/'))
+      return new Response(null, { status: 403 });
+    const request = JSON.parse(init.body as string);
+    if (request.query.includes('create_update')) {
+      posted++;
+      return Response.json({ data: { create_update: { id: '1' } } });
+    }
+    return Response.json(
+      request.variables.page ? discoveryResponse : boardResponse,
+    );
+  });
+  const request = event(
+    JSON.stringify({
+      repository: payload.repository,
+      pullrequest: { id: 12, source: { branch: { name: 'SMART-49' } } },
+    }),
+  );
+  request.headers['X-Event-Key'] = 'pullrequest:created';
+  assert.equal((await handler(request)).statusCode, 200);
+  assert.equal(posted, 1);
+  assert.equal(warning.mock.callCount(), 1);
+});

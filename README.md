@@ -119,6 +119,10 @@ A mesma atualização é deduplicada dentro de uma requisição. Esta versão n�
 
 Depois de modificar `workspace.config.json` ou `.env`, execute o deploy novamente. O script não registra o webhook remotamente; a criação dele é feita nas configurações do Bitbucket.
 
+## TODO
+
+- [ ] Verificar também as mensagens dos commits para identificar tasks na criação de branch, abertura de PR e processamento de pipeline, mesmo quando já houver identificadores na branch ou no título/descrição do PR. Revisar a cobertura dos commits envolvidos, incluindo pushes truncados e commits anteriores ao alvo da pipeline, respeitando os filtros de autoria e responsável.
+
 ## Referências
 
 - [Payloads dos webhooks Bitbucket](https://support.atlassian.com/bitbucket-cloud/docs/event-payloads/)
